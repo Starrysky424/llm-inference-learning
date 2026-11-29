@@ -1,6 +1,6 @@
 #include "block_table.hpp"
 
-#include <algorithm>
+
 
 BlockTable::BlockTable(BlockManager & manager) : manager_(manager) {}
 
@@ -17,7 +17,13 @@ bool BlockTable::allocate_next_block() {
     }
 
     // 将物理 Block ID 记录到当前请求的 Block Table
-    block_table_.push_back(physical_block_id);
+    try {
+        block_table_.push_back(physical_block_id);
+    } 
+    catch (...) {
+        manager_.release_block(physical_block_id);
+        throw;
+    }
 
     return true;
 }

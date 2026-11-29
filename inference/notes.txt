@@ -1,0 +1,17 @@
+关于kv_cache的设计：
+维护next_token_position_：因为压缩后 current_length_ 会变小，但逻辑位置不能因此回退，才能保证下一个token加入的逻辑位置不变
+
+追加kv设计：append
+先进行防御性检查，容量，K/V 是否为空，逻辑位置是否会溢出，K/V 各自的维度一致性，k,v，token_positions分为三个数组，追加是要同时追加，保证逻辑位置的一致
+
+根据token位置查找k,v：先通过 std::find 查找 token_position 在 token_positions_ 中的位置，如果找不到则抛出异常。如果找到，则计算该位置的索引，并返回对应的 key 或 value。
+
+compress_recent_window()：最近窗口压缩
+设计流程：
+1. 记录压缩前统计数据。
+2. 判断窗口大小。
+3. 计算需要删除的 Token 数量。
+4. 同步删除 K、V 和逻辑位置。
+5. 更新当前有效 Token 数。
+6. 记录压缩后统计数据。
+7. 返回压缩统计信息。
