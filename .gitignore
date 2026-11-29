@@ -64,6 +64,177 @@
 
 !/.github/workflows/*.yml
 
+
+# ==============================
+# CMake Build Files
+# ==============================
+build/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+compile_commands.json
+CMakeUserPresets.json
+
+# ==============================
+# Compiled Files
+# ==============================
+*.o
+*.a
+*.so
+*.out
+*.dll
+*.exe
+
+# ==============================
+# Benchmark & Logs
+# ==============================
+results/
+*.log
+*.pid
+
+# ==============================
+# IDE
+# ==============================
+.vscode/
+.idea/
+
+# ==============================
+# Environment & Secrets
+# ==============================
+.env
+.env.*
+!.env.example
+secrets/
+credentials/
+
+# Private keys and certificates
+*.pem
+*.p12
+*.pfx
+id_rsa
+id_ed25519
+
+# ==============================
+# OS
+# ==============================
+.DS_Store
+Thumbs.db
+
+# ==============================
+# CMake Build Files
+# ==============================
+build/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+compile_commands.json
+CMakeUserPresets.json
+
+# ==============================
+# Compiled Files
+# ==============================
+*.o
+*.a
+*.so
+*.out
+*.dll
+*.exe
+
+# ==============================
+# Benchmark & Logs
+# ==============================
+results/
+*.log
+*.pid
+
+# ==============================
+# IDE
+# ==============================
+.vscode/
+.idea/
+
+# ==============================
+# Environment & Secrets
+# ==============================
+.env
+.env.*
+!.env.example
+secrets/
+credentials/
+
+# Private keys and certificates
+*.pem
+*.p12
+*.pfx
+id_rsa
+id_ed25519
+
+# ==============================
+# OS
+# ==============================
+.DS_Store
+Thumbs.db
+
+# ==============================
+# CMake Build Files
+# ==============================
+build/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+compile_commands.json
+CMakeUserPresets.json
+
+# ==============================
+# Compiled Files
+# ==============================
+*.o
+*.a
+*.so
+*.out
+*.dll
+*.exe
+
+# ==============================
+# Benchmark & Logs
+# ==============================
+results/
+*.log
+*.pid
+
+# ==============================
+# IDE
+# ==============================
+.vscode/
+.idea/
+
+# ==============================
+# Environment & Secrets
+# ==============================
+.env
+.env.*
+!.env.example
+secrets/
+credentials/
+
+# Private keys and certificates
+*.pem
+*.p12
+*.pfx
+id_rsa
+id_ed25519
+
+# ==============================
+# OS
+# ==============================
+.DS_Store
+Thumbs.db
 # Models
 
 /models/*
@@ -153,3 +324,54 @@ a.out.*
 
 AGENTS.local.md
 .pi/SYSTEM.md
+
+
+
+
+# ==============================
+# CMake Build Files
+# ==============================
+build/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+compile_commands.json
+CMakeUserPresets.json
+
+# ==============================
+# Benchmark & Logs
+# ==============================
+results/
+*.log
+*.pid
+
+# ==============================
+# IDE
+# ==============================
+.vscode/
+.idea/
+
+# ==============================
+# Environment & Secrets
+# ==============================
+.env
+.env.*
+!.env.example
+secrets/
+credentials/
+
+# ==============================
+# Private Keys
+# ==============================
+*.pem
+*.p12
+*.pfx
+id_rsa
+id_ed25519
+
+# ==============================
+# OS
+# ==============================
+.DS_Store
+Thumbs.db

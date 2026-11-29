@@ -27,7 +27,13 @@ std::size_t checked_multiply(std::size_t a, std::size_t b) {
 
 }  // namespace
 
-KVCache::KVCache(std::size_t capacity) : capacity_(capacity), current_length_(0), next_token_position_(0) {
+KVCache::KVCache(std::size_t capacity) :
+    key_dimension_(0),
+    value_dimension_(0),
+    dimensions_initialized_(false),
+    capacity_(capacity),
+    current_length_(0),
+    next_token_position_(0) {
     if (capacity_ == 0) {
         throw std::invalid_argument("KVCache capacity cannot be zero");
     }
@@ -53,13 +59,14 @@ void KVCache::append(const std::vector<float> & key, const std::vector<float> & 
         throw std::overflow_error("KVCache token position overflow");
     }
 
-    // 4. 检查 K/V 各自的维度一致性
-    if (current_length_ > 0) {
-        if (key.size() != key_cache_[0].size()) {
+    // 4. 检查 K/V 维度
+    // 不再依赖 key_cache_[0] 和 value_cache_[0]
+    if (dimensions_initialized_) {
+        if (key.size() != key_dimension_) {
             throw std::invalid_argument("Key dimension mismatch");
         }
 
-        if (value.size() != value_cache_[0].size()) {
+        if (value.size() != value_dimension_) {
             throw std::invalid_argument("Value dimension mismatch");
         }
     }
@@ -84,7 +91,14 @@ void KVCache::append(const std::vector<float> & key, const std::vector<float> & 
         throw;
     }
 
-    // 8. 三部分全部成功后更新状态
+    // 8. 三部分全部成功后，第一次追加才确定维度
+    if (!dimensions_initialized_) {
+        key_dimension_          = key.size();
+        value_dimension_        = value.size();
+        dimensions_initialized_ = true;
+    }
+
+    // 9. 更新状态
     ++current_length_;
     ++next_token_position_;
 }
@@ -112,7 +126,7 @@ std::size_t KVCache::get_token_position(std::size_t index) const {
 
     return token_positions_[index];
 }
-//先通过 std::find 查找 token_position 在 token_positions_ 中的位置，如果找不到则抛出异常。如果找到，则计算该位置的索引，并返回对应的 key 或 value。
+
 const std::vector<float> & KVCache::get_key_by_token_position(std::size_t token_position) const {
     const auto it = std::find(token_positions_.begin(), token_positions_.end(), token_position);
 
@@ -146,7 +160,7 @@ KVCacheCompressionStats KVCache::compress_recent_window(std::size_t window_size)
     stats.effective_bytes_before          = calculate_effective_bytes();
     stats.allocated_capacity_bytes_before = calculate_allocated_capacity_bytes();
 
-    // 2. 计算需要删除的 Token 数量
+    // 2. 计算需要保留的 Token 数量
     const std::size_t target_size = std::min(window_size, current_length_);
 
     const std::size_t remove_count = current_length_ - target_size;
@@ -162,9 +176,8 @@ KVCacheCompressionStats KVCache::compress_recent_window(std::size_t window_size)
         current_length_ = target_size;
     }
 
-    // 注意：
     // next_token_position_ 不修改。
-    // 它始终表示下一个新 Token 的逻辑位置。
+    // 维度信息也不修改，即使缓存被清空，维度约束仍然有效。
 
     // 4. 记录压缩后统计信息
     stats.tokens_after                   = current_length_;
