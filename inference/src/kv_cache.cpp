@@ -1,10 +1,11 @@
-
 #include "kv_cache.hpp"
 
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
+#include <unordered_set>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -60,7 +61,6 @@ void KVCache::append(const std::vector<float> & key, const std::vector<float> & 
     }
 
     // 4. 检查 K/V 维度
-    // 不再依赖 key_cache_[0] 和 value_cache_[0]
     if (dimensions_initialized_) {
         if (key.size() != key_dimension_) {
             throw std::invalid_argument("Key dimension mismatch");
@@ -177,7 +177,7 @@ KVCacheCompressionStats KVCache::compress_recent_window(std::size_t window_size)
     }
 
     // next_token_position_ 不修改。
-    // 维度信息也不修改，即使缓存被清空，维度约束仍然有效。
+    // 维度信息也不修改。
 
     // 4. 记录压缩后统计信息
     stats.tokens_after                   = current_length_;
@@ -185,7 +185,95 @@ KVCacheCompressionStats KVCache::compress_recent_window(std::size_t window_size)
     stats.effective_bytes_after          = calculate_effective_bytes();
     stats.allocated_capacity_bytes_after = calculate_allocated_capacity_bytes();
 
-    // 5. 计算保留比例和压缩率
+    // 5. 计算保留比例和删除比例
+    if (stats.effective_bytes_before > 0) {
+        stats.retained_ratio =
+            static_cast<double>(stats.effective_bytes_after) / static_cast<double>(stats.effective_bytes_before);
+
+        stats.compression_ratio = 1.0 - stats.retained_ratio;
+    }
+
+    return stats;
+}
+
+KVCacheCompressionStats KVCache::retain_tokens(const std::vector<std::size_t> & requested_positions) {
+    KVCacheCompressionStats stats;
+
+    // 1. 记录压缩前统计信息
+    stats.tokens_before                   = current_length_;
+    stats.kv_elements_before              = calculate_effective_kv_elements();
+    stats.effective_bytes_before          = calculate_effective_bytes();
+    stats.allocated_capacity_bytes_before = calculate_allocated_capacity_bytes();
+
+    // 2. 检查请求位置集合
+    std::unordered_set<std::size_t> requested_set;
+    requested_set.reserve(requested_positions.size());
+
+    for (const std::size_t position : requested_positions) {
+        const auto result = requested_set.insert(position);
+
+        if (!result.second) {
+            throw std::invalid_argument("Duplicate token position");
+        }
+    }
+
+    // 3. 检查所有请求的位置是否存在
+    std::size_t found_count = 0;
+
+    for (const std::size_t position : token_positions_) {
+        if (requested_set.find(position) != requested_set.end()) {
+            ++found_count;
+        }
+    }
+
+    if (found_count != requested_set.size()) {
+        throw std::out_of_range("Requested token position does not exist");
+    }
+
+    // 4. 提前分配新容器
+    //
+    // 在移动原始 K/V 数据之前完成内存分配。
+    // 这样 reserve 失败时，原缓存不会被修改。
+    std::vector<std::vector<float>> new_keys;
+    std::vector<std::vector<float>> new_values;
+    std::vector<std::size_t>        new_positions;
+
+    const std::size_t target_size = requested_set.size();
+
+    new_keys.reserve(target_size);
+    new_values.reserve(target_size);
+    new_positions.reserve(target_size);
+
+    // 5. 按原始缓存顺序保留数据
+    //
+    // 不按照 requested_positions 的输入顺序排列。
+    // 这样可以保持 Token 的逻辑时间顺序。
+    for (std::size_t i = 0; i < current_length_; ++i) {
+        const std::size_t position = token_positions_[i];
+
+        if (requested_set.find(position) != requested_set.end()) {
+            new_keys.push_back(std::move(key_cache_[i]));
+            new_values.push_back(std::move(value_cache_[i]));
+            new_positions.push_back(position);
+        }
+    }
+
+    // 6. 交换容器
+    key_cache_.swap(new_keys);
+    value_cache_.swap(new_values);
+    token_positions_.swap(new_positions);
+
+    current_length_ = target_size;
+
+    // next_token_position_ 不修改。
+    // K/V 维度信息不修改。
+
+    // 7. 记录压缩后统计信息
+    stats.tokens_after                   = current_length_;
+    stats.kv_elements_after              = calculate_effective_kv_elements();
+    stats.effective_bytes_after          = calculate_effective_bytes();
+    stats.allocated_capacity_bytes_after = calculate_allocated_capacity_bytes();
+
     if (stats.effective_bytes_before > 0) {
         stats.retained_ratio =
             static_cast<double>(stats.effective_bytes_after) / static_cast<double>(stats.effective_bytes_before);

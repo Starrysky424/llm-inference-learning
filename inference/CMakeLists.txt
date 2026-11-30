@@ -26,6 +26,7 @@ add_library(inference_core
     src/block_manager.cpp
     src/block_table.cpp
     src/sampler.cpp
+    src/topk_policy.cpp
 )
 
 # 测试
@@ -60,3 +61,10 @@ add_executable(test_sampler
 )
 target_link_libraries(test_sampler PRIVATE inference_core)
 add_test(NAME test_sampler COMMAND test_sampler)
+
+# Top-K 压缩策略测试
+add_executable(test_topk_policy
+    tests/test_topk_policy.cpp
+)
+target_link_libraries(test_topk_policy PRIVATE inference_core)
+add_test(NAME test_topk_policy COMMAND test_topk_policy)

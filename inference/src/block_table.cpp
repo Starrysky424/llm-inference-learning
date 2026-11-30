@@ -1,6 +1,5 @@
+
 #include "block_table.hpp"
-
-
 
 BlockTable::BlockTable(BlockManager & manager) : manager_(manager) {}
 
@@ -11,16 +10,32 @@ BlockTable::~BlockTable() {
 bool BlockTable::allocate_next_block() {
     std::size_t physical_block_id = 0;
 
-    // 向 BlockManager 申请物理 Block
+    // 新分配的 Block 初始引用计数为 1。
     if (!manager_.allocate_block(physical_block_id)) {
         return false;
     }
 
-    // 将物理 Block ID 记录到当前请求的 Block Table
     try {
         block_table_.push_back(physical_block_id);
-    } 
-    catch (...) {
+    } catch (...) {
+        // BlockTable 插入失败，归还刚才获得的引用。
+        manager_.release_block(physical_block_id);
+        throw;
+    }
+
+    return true;
+}
+
+bool BlockTable::append_shared_block(std::size_t physical_block_id) {
+    // 先增加引用计数，确保 Block 在添加期间不会被释放。
+    if (!manager_.retain_block(physical_block_id)) {
+        return false;
+    }
+
+    try {
+        block_table_.push_back(physical_block_id);
+    } catch (...) {
+        // 插入失败，回滚刚才增加的引用。
         manager_.release_block(physical_block_id);
         throw;
     }
@@ -31,38 +46,40 @@ bool BlockTable::allocate_next_block() {
 std::optional<TokenLocation> BlockTable::map_token(std::size_t token_position) const {
     const std::size_t block_size = manager_.block_size();
 
-    // 逻辑 Block ID
     const std::size_t logical_block_id = token_position / block_size;
 
-    // Block 内部偏移
     const std::size_t block_offset = token_position % block_size;
 
-    // 当前请求还没有分配到对应的逻辑 Block
     if (logical_block_id >= block_table_.size()) {
         return std::nullopt;
     }
 
-    // 查找逻辑 Block 对应的物理 Block
     const std::size_t physical_block_id = block_table_[logical_block_id];
+
+    // 防御性检查，避免返回已经失效的映射。
+    if (!manager_.is_allocated(physical_block_id)) {
+        return std::nullopt;
+    }
 
     return TokenLocation{ physical_block_id, block_offset };
 }
 
 bool BlockTable::release_all() {
-    // 逐个归还当前请求持有的物理 Block
-    // 只有成功释放的 ID 才从 Block Table 中删除
     bool all_released = true;
 
-    auto it = block_table_.begin();
+    auto output = block_table_.begin();
 
-    while (it != block_table_.end()) {
+    for (auto it = block_table_.begin(); it != block_table_.end(); ++it) {
         if (manager_.release_block(*it)) {
-            it = block_table_.erase(it);
-        } else {
-            all_released = false;
-            ++it;
+            continue;
         }
+
+        // 释放失败的 Block 保留在 BlockTable 中。
+        *output++    = *it;
+        all_released = false;
     }
+
+    block_table_.erase(output, block_table_.end());
 
     return all_released;
 }

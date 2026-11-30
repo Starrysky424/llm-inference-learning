@@ -116,6 +116,7 @@ void test_cache_overflow() {
     check(cache.get_value(1) == std::vector<float>({ 7.0f, 8.0f }), "test_overflow_preserves_old_value");
 
     check(cache.get_current_length() == 2, "test_overflow_preserves_length");
+    check(cache.get_next_token_position() == 2, "test_overflow_preserves_next_position");
 }
 
 // 7. 空 K/V 输入
@@ -127,6 +128,7 @@ void test_empty_input() {
     check_throws<std::invalid_argument>([&cache] { cache.append({ 1.0f, 2.0f }, {}); }, "test_empty_value");
 
     check(cache.get_current_length() == 0, "test_empty_input_preserves_length");
+    check(cache.get_next_token_position() == 0, "test_empty_input_preserves_next_position");
 }
 
 // 8. K 维度不一致
@@ -138,7 +140,15 @@ void test_key_dimension_mismatch() {
     check_throws<std::invalid_argument>([&cache] { cache.append({ 5.0f, 6.0f, 7.0f }, { 8.0f, 9.0f }); },
                                         "test_key_dimension_mismatch");
 
+    // 异常发生后，原有缓存状态必须完整保持。
     check(cache.get_current_length() == 1, "test_key_mismatch_preserves_length");
+
+    check(cache.get_key(0) == std::vector<float>({ 1.0f, 2.0f }), "test_key_mismatch_preserves_old_key");
+
+    check(cache.get_value(0) == std::vector<float>({ 3.0f, 4.0f }), "test_key_mismatch_preserves_old_value");
+
+    check(cache.get_token_position(0) == 0, "test_key_mismatch_preserves_position");
+    check(cache.get_next_token_position() == 1, "test_key_mismatch_preserves_next_position");
 }
 
 // 9. V 维度不一致
@@ -151,6 +161,13 @@ void test_value_dimension_mismatch() {
                                         "test_value_dimension_mismatch");
 
     check(cache.get_current_length() == 1, "test_value_mismatch_preserves_length");
+
+    check(cache.get_key(0) == std::vector<float>({ 1.0f, 2.0f }), "test_value_mismatch_preserves_old_key");
+
+    check(cache.get_value(0) == std::vector<float>({ 3.0f, 4.0f }), "test_value_mismatch_preserves_old_value");
+
+    check(cache.get_token_position(0) == 0, "test_value_mismatch_preserves_position");
+    check(cache.get_next_token_position() == 1, "test_value_mismatch_preserves_next_position");
 }
 
 // ============================================================
@@ -171,11 +188,11 @@ void test_recent_window_basic() {
 
     check(cache.get_current_length() == 2, "recent_window_length");
 
-    // 保留的应该是原始逻辑位置 3、4
+    // 保留的应该是原始逻辑位置 3、4。
     check(cache.get_token_position(0) == 3, "recent_window_first_position");
     check(cache.get_token_position(1) == 4, "recent_window_second_position");
 
-    // 检查 K/V 数据是否正确
+    // 检查完整 K/V 配对。
     check(cache.get_key(0) == std::vector<float>({ 7.0f, 8.0f }), "recent_window_first_key");
 
     check(cache.get_value(0) == std::vector<float>({ 17.0f, 18.0f }), "recent_window_first_value");
@@ -249,6 +266,8 @@ void test_recent_window_zero() {
 
     check(nearly_equal(stats.retained_ratio, 0.0), "window_zero_retained_ratio");
     check(nearly_equal(stats.compression_ratio, 1.0), "window_zero_compression_ratio");
+
+    check(cache.get_next_token_position() == 2, "window_zero_preserves_next_position");
 }
 
 // 14. 空缓存执行压缩
@@ -268,7 +287,7 @@ void test_recent_window_empty_cache() {
     check(stats.effective_bytes_before == 0, "empty_cache_stats_bytes_before");
     check(stats.effective_bytes_after == 0, "empty_cache_stats_bytes_after");
 
-    // 空缓存没有有效数据，当前实现保留默认比例
+    // 空缓存没有有效数据，当前实现保留默认比例。
     check(nearly_equal(stats.retained_ratio, 1.0), "empty_cache_retained_ratio");
     check(nearly_equal(stats.compression_ratio, 0.0), "empty_cache_compression_ratio");
 }
@@ -293,6 +312,15 @@ void test_recent_window_repeated_compression() {
 
     check(cache.get_token_position(0) == 4, "repeated_compression_second_position_0");
     check(cache.get_token_position(1) == 5, "repeated_compression_second_position_1");
+
+    // 连续压缩后再次检查 K/V 配对。
+    check(cache.get_key(0) == std::vector<float>({ 4.0f, 5.0f }), "repeated_compression_key_0");
+
+    check(cache.get_value(0) == std::vector<float>({ 14.0f, 15.0f }), "repeated_compression_value_0");
+
+    check(cache.get_key(1) == std::vector<float>({ 5.0f, 6.0f }), "repeated_compression_key_1");
+
+    check(cache.get_value(1) == std::vector<float>({ 15.0f, 16.0f }), "repeated_compression_value_1");
 }
 
 // 16. 压缩后继续追加，逻辑位置不能回退
@@ -321,11 +349,11 @@ void test_append_after_compression() {
     check(cache.get_value(2) == std::vector<float>({ 19.0f, 20.0f }), "append_after_compression_value");
 }
 
-// 17. 压缩统计：元素数量、有效字节、保留比例
+// 17. 压缩统计：元素数量、有效字节、保留比例和分配容量
 void test_recent_window_statistics() {
     KVCache cache(8);
 
-    // 每个 Token：2 个 K 元素 + 2 个 V 元素
+    // 每个 Token：2 个 K 元素 + 2 个 V 元素。
     for (int i = 0; i < 3; ++i) {
         cache.append({ static_cast<float>(i), static_cast<float>(i + 1) },
                      { static_cast<float>(i + 2), static_cast<float>(i + 3) });
@@ -333,10 +361,10 @@ void test_recent_window_statistics() {
 
     KVCacheCompressionStats stats = cache.compress_recent_window(2);
 
-    // 压缩前：3 * (2 + 2) = 12 个 float
+    // 压缩前：3 * (2 + 2) = 12 个 float。
     check(stats.kv_elements_before == 12, "stats_kv_elements_before");
 
-    // 压缩后：2 * (2 + 2) = 8 个 float
+    // 压缩后：2 * (2 + 2) = 8 个 float。
     check(stats.kv_elements_after == 8, "stats_kv_elements_after");
 
     check(stats.effective_bytes_before == 12 * sizeof(float), "stats_effective_bytes_before");
@@ -347,13 +375,18 @@ void test_recent_window_statistics() {
 
     check(nearly_equal(stats.compression_ratio, 1.0 / 3.0), "stats_compression_ratio");
 
-    // 这里只检查估算值非零，不依赖具体 STL 分配器实现
+    // 分配容量统计应当有合理的非零值。
     check(stats.allocated_capacity_bytes_before > 0, "stats_allocated_before");
+
     check(stats.allocated_capacity_bytes_after > 0, "stats_allocated_after");
+
+    // 当前实现的分配容量估算应覆盖有效数据字节数。
+    check(stats.allocated_capacity_bytes_before >= stats.effective_bytes_before, "stats_allocated_before_ge_effective");
+
+    check(stats.allocated_capacity_bytes_after >= stats.effective_bytes_after, "stats_allocated_after_ge_effective");
 }
 
-// 18. 压缩到空后，再追加不同维度的数据
-// 当前 KVCache 实现预计无法通过这个测试。
+// 18. 压缩到空后，KVCache 仍然保持原来的 K/V 维度约束
 void test_dimension_consistency_after_clear() {
     KVCache cache(4);
 
@@ -369,6 +402,17 @@ void test_dimension_consistency_after_clear() {
                                         "dimension_after_clear_should_reject_mismatch");
 
     check(cache.get_current_length() == 0, "dimension_after_clear_preserves_length");
+    check(cache.get_next_token_position() == 1, "dimension_after_clear_preserves_next_position");
+
+    // 原始维度仍然可用，应该允许继续追加正确维度的数据。
+    cache.append({ 5.0f, 6.0f }, { 7.0f, 8.0f });
+
+    check(cache.get_current_length() == 1, "dimension_after_clear_valid_append_length");
+    check(cache.get_token_position(0) == 1, "dimension_after_clear_valid_append_position");
+
+    check(cache.get_key(0) == std::vector<float>({ 5.0f, 6.0f }), "dimension_after_clear_valid_append_key");
+
+    check(cache.get_value(0) == std::vector<float>({ 7.0f, 8.0f }), "dimension_after_clear_valid_append_value");
 }
 
 }  // namespace

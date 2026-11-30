@@ -1,4 +1,3 @@
-
 #pragma once
 
 #include <cstddef>
@@ -37,7 +36,24 @@ class KVCache {
 
     const std::vector<float> & get_value_by_token_position(std::size_t token_position) const;
 
+    // Recent Window：保留最近 window_size 个 Token
     KVCacheCompressionStats compress_recent_window(std::size_t window_size);
+
+    // 按指定的逻辑 Token 位置集合保留数据
+    //
+    // 输入：
+    //   需要保留的逻辑 Token 位置
+    //
+    // 行为：
+    //   1. 检查位置是否存在
+    //   2. 检查是否存在重复位置
+    //   3. 同步保留 K、V 和 Token 位置
+    //   4. 保持原有逻辑顺序
+    //
+    // 异常：
+    //   重复位置：std::invalid_argument
+    //   不存在的位置：std::out_of_range
+    KVCacheCompressionStats retain_tokens(const std::vector<std::size_t> & token_positions);
 
     std::size_t get_capacity() const noexcept;
     std::size_t get_current_length() const noexcept;
