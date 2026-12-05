@@ -3,155 +3,192 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
-namespace {
+Tensor attention(const Tensor &                    Q,
+                 const Tensor &                    K,
+                 const Tensor &                    V,
+                 const std::vector<std::size_t> &  query_positions,
+                 const std::vector<std::size_t> &  key_positions,
+                 const std::vector<std::uint8_t> & key_validity) {
+    const auto & q_shape = Q.shape();
+    const auto & k_shape = K.shape();
+    const auto & v_shape = V.shape();
 
-// 二维矩阵转置
-Tensor transpose(const Tensor & input) {
-    const auto & shape = input.shape();
+    // --------------------------------------------------
+    // 1. 输入维度检查
+    // --------------------------------------------------
 
-    if (shape.size() != 2) {
-        throw std::invalid_argument("Transpose requires a 2D Tensor");
-    }
-
-    const std::size_t rows = shape[0];
-    const std::size_t cols = shape[1];
-
-    Tensor result({ cols, rows });
-
-    for (std::size_t i = 0; i < rows; ++i) {
-        for (std::size_t j = 0; j < cols; ++j) {
-            result.at({ j, i }) = input.at({ i, j });
-        }
-    }
-
-    return result;
-}
-
-// 二维矩阵乘法
-Tensor matmul(const Tensor & A, const Tensor & B) {
-    const auto & shapeA = A.shape();
-    const auto & shapeB = B.shape();
-
-    if (shapeA.size() != 2 || shapeB.size() != 2) {
-        throw std::invalid_argument("Matmul requires 2D Tensors");
-    }
-
-    const std::size_t M = shapeA[0];
-    const std::size_t N = shapeA[1];
-
-    const std::size_t N2 = shapeB[0];
-    const std::size_t P  = shapeB[1];
-
-    // 检查矩阵乘法维度
-    if (N != N2) {
-        throw std::invalid_argument("Matmul shape mismatch");
-    }
-
-    Tensor result({ M, P });
-
-    for (std::size_t i = 0; i < M; ++i) {
-        for (std::size_t j = 0; j < P; ++j) {
-            float sum = 0.0f;
-
-            for (std::size_t k = 0; k < N; ++k) {
-                sum += A.at({ i, k }) * B.at({ k, j });
-            }
-
-            result.at({ i, j }) = sum;
-        }
-    }
-
-    return result;
-}
-
-// 对二维矩阵的每一行执行 Softmax
-Tensor softmax(const Tensor & input) {
-    const auto & shape = input.shape();
-
-    if (shape.size() != 2) {
-        throw std::invalid_argument("Softmax requires a 2D Tensor");
-    }
-
-    const std::size_t rows = shape[0];
-    const std::size_t cols = shape[1];
-
-    Tensor result({ rows, cols });
-
-    for (std::size_t i = 0; i < rows; ++i) {
-        // 找到当前行的最大值
-        float maxValue = input.at({ i, 0 });
-
-        for (std::size_t j = 1; j < cols; ++j) {
-            maxValue = std::max(maxValue, input.at({ i, j }));
-        }
-
-        // 计算 exp(x - maxValue)
-        float sum = 0.0f;
-
-        for (std::size_t j = 0; j < cols; ++j) {
-            float value = std::exp(input.at({ i, j }) - maxValue);
-
-            result.at({ i, j }) = value;
-            sum += value;
-        }
-
-        // 归一化
-        for (std::size_t j = 0; j < cols; ++j) {
-            result.at({ i, j }) /= sum;
-        }
-    }
-
-    return result;
-}
-
-}  // anonymous namespace
-
-// Attention 主函数
-Tensor attention(const Tensor & Q, const Tensor & K, const Tensor & V) {
-    const auto & qShape = Q.shape();
-    const auto & kShape = K.shape();
-    const auto & vShape = V.shape();
-
-    // 检查输入必须是二维 Tensor
-    if (qShape.size() != 2 || kShape.size() != 2 || vShape.size() != 2) {
+    if (q_shape.size() != 2 || k_shape.size() != 2 || v_shape.size() != 2) {
         throw std::invalid_argument("Attention requires 2D Q, K and V");
     }
 
-    // 检查 Q 和 K 的特征维度
-    if (qShape[1] != kShape[1]) {
+    const std::size_t query_len = q_shape[0];
+    const std::size_t key_len   = k_shape[0];
+
+    const std::size_t head_dim  = q_shape[1];
+    const std::size_t value_dim = v_shape[1];
+
+    if (query_len == 0 || key_len == 0 || head_dim == 0 || value_dim == 0) {
+        throw std::invalid_argument("Attention dimensions must be non-zero");
+    }
+
+    // Q 和 K 的特征维度必须一致。
+    if (q_shape[1] != k_shape[1]) {
         throw std::invalid_argument("Q and K feature dimensions do not match");
     }
 
-    // 检查 K 和 V 的序列长度
-    if (kShape[0] != vShape[0]) {
+    // K 和 V 的序列长度必须一致。
+    if (k_shape[0] != v_shape[0]) {
         throw std::invalid_argument("K and V sequence lengths do not match");
     }
 
-    // 1. K 转置
-    Tensor K_T = transpose(K);
+    // --------------------------------------------------
+    // 2. 位置元数据和有效性检查
+    // --------------------------------------------------
 
-    // 2. 计算 QK^T
-    Tensor scores = matmul(Q, K_T);
+    if (query_positions.size() != query_len) {
+        throw std::invalid_argument("query_positions size does not match Q");
+    }
 
-    // 3. Scale
-    const std::size_t d_k = qShape[1];
+    if (key_positions.size() != key_len) {
+        throw std::invalid_argument("key_positions size does not match K");
+    }
 
-    const float scale = std::sqrt(static_cast<float>(d_k));
+    if (key_validity.size() != key_len) {
+        throw std::invalid_argument("key_validity size does not match K");
+    }
 
-    for (std::size_t i = 0; i < scores.shape()[0]; ++i) {
-        for (std::size_t j = 0; j < scores.shape()[1]; ++j) {
-            scores.at({ i, j }) /= scale;
+    for (std::uint8_t valid : key_validity) {
+        if (valid != 0 && valid != 1) {
+            throw std::invalid_argument("key_validity must contain only 0 or 1");
         }
     }
 
-    // 4. Softmax
-    Tensor weights = softmax(scores);
+    // --------------------------------------------------
+    // 3. 初始化输出
+    // --------------------------------------------------
 
-    // 5. Attention 输出
-    Tensor output = matmul(weights, V);
+    Tensor output({ query_len, value_dim });
+
+    // Attention Score 的缩放系数。
+    const double scale = std::sqrt(static_cast<double>(head_dim));
+
+    // --------------------------------------------------
+    // 4. 对每一个 Query 独立执行 Attention
+    // --------------------------------------------------
+
+    for (std::size_t i = 0; i < query_len; ++i) {
+        const std::size_t query_position = query_positions[i];
+
+        // 无效或未来位置使用负无穷屏蔽。
+        std::vector<double> scores(key_len, -std::numeric_limits<double>::infinity());
+
+        double max_score = -std::numeric_limits<double>::infinity();
+
+        bool has_valid_key = false;
+
+        // --------------------------------------------------
+        // 4.1 计算 QK^T，并应用 Causal Mask
+        // --------------------------------------------------
+
+        for (std::size_t j = 0; j < key_len; ++j) {
+            // 无效 KV 不参与 Attention。
+            if (key_validity[j] == 0) {
+                continue;
+            }
+
+            // 使用逻辑位置，而不是物理索引。
+            if (key_positions[j] > query_position) {
+                continue;
+            }
+
+            double dot_product = 0.0;
+
+            for (std::size_t d = 0; d < head_dim; ++d) {
+                const double q = Q.at({ i, d });
+
+                const double k = K.at({ j, d });
+
+                if (!std::isfinite(q) || !std::isfinite(k)) {
+                    throw std::invalid_argument("Q and K must contain finite values");
+                }
+
+                dot_product += q * k;
+            }
+
+            const double score = dot_product / scale;
+
+            if (!std::isfinite(score)) {
+                throw std::overflow_error("Attention score is not finite");
+            }
+
+            scores[j] = score;
+
+            max_score = std::max(max_score, score);
+
+            has_valid_key = true;
+        }
+
+        // 当前 Query 没有任何可用 Key。
+        // 不能直接执行 Softmax，否则会产生 NaN。
+        if (!has_valid_key) {
+            throw std::invalid_argument("No valid key available for query");
+        }
+
+        // --------------------------------------------------
+        // 4.2 Softmax：数值稳定实现
+        // --------------------------------------------------
+
+        double exp_sum = 0.0;
+
+        for (std::size_t j = 0; j < key_len; ++j) {
+            if (!std::isfinite(scores[j])) {
+                continue;
+            }
+
+            exp_sum += std::exp(scores[j] - max_score);
+        }
+
+        if (!std::isfinite(exp_sum) || exp_sum <= 0.0) {
+            throw std::runtime_error("Invalid Softmax normalization");
+        }
+
+        // --------------------------------------------------
+        // 4.3 计算 Attention Output
+        // --------------------------------------------------
+
+        for (std::size_t d = 0; d < value_dim; ++d) {
+            double output_value = 0.0;
+
+            for (std::size_t j = 0; j < key_len; ++j) {
+                // 跳过被屏蔽的 KV。
+                if (!std::isfinite(scores[j])) {
+                    continue;
+                }
+
+                const double weight = std::exp(scores[j] - max_score) / exp_sum;
+
+                const double value = V.at({ j, d });
+
+                if (!std::isfinite(value)) {
+                    throw std::invalid_argument("V must contain finite values");
+                }
+
+                output_value += weight * value;
+            }
+
+            const float result = static_cast<float>(output_value);
+
+            if (!std::isfinite(result)) {
+                throw std::overflow_error("Attention output is not finite");
+            }
+
+            output.at({ i, d }) = result;
+        }
+    }
 
     return output;
 }
