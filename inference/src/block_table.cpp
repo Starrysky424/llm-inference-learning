@@ -1,4 +1,3 @@
-
 #include "block_table.hpp"
 
 BlockTable::BlockTable(BlockManager & manager) : manager_(manager) {}
@@ -10,7 +9,6 @@ BlockTable::~BlockTable() {
 bool BlockTable::allocate_next_block() {
     std::size_t physical_block_id = 0;
 
-    // 新分配的 Block 初始引用计数为 1。
     if (!manager_.allocate_block(physical_block_id)) {
         return false;
     }
@@ -18,7 +16,6 @@ bool BlockTable::allocate_next_block() {
     try {
         block_table_.push_back(physical_block_id);
     } catch (...) {
-        // BlockTable 插入失败，归还刚才获得的引用。
         manager_.release_block(physical_block_id);
         throw;
     }
@@ -27,7 +24,6 @@ bool BlockTable::allocate_next_block() {
 }
 
 bool BlockTable::append_shared_block(std::size_t physical_block_id) {
-    // 先增加引用计数，确保 Block 在添加期间不会被释放。
     if (!manager_.retain_block(physical_block_id)) {
         return false;
     }
@@ -35,7 +31,6 @@ bool BlockTable::append_shared_block(std::size_t physical_block_id) {
     try {
         block_table_.push_back(physical_block_id);
     } catch (...) {
-        // 插入失败，回滚刚才增加的引用。
         manager_.release_block(physical_block_id);
         throw;
     }
@@ -43,25 +38,26 @@ bool BlockTable::append_shared_block(std::size_t physical_block_id) {
     return true;
 }
 
-std::optional<TokenLocation> BlockTable::map_token(std::size_t token_position) const {
+std::optional<PhysicalBlockLocation> BlockTable::map_physical_slot(std::size_t physical_slot) const {
     const std::size_t block_size = manager_.block_size();
 
-    const std::size_t logical_block_id = token_position / block_size;
+    // Physical Slot -> 当前请求内的 Block 下标。
+    const std::size_t physical_block_index = physical_slot / block_size;
 
-    const std::size_t block_offset = token_position % block_size;
+    // Physical Slot -> Block 内偏移。
+    const std::size_t block_offset = physical_slot % block_size;
 
-    if (logical_block_id >= block_table_.size()) {
+    if (physical_block_index >= block_table_.size()) {
         return std::nullopt;
     }
 
-    const std::size_t physical_block_id = block_table_[logical_block_id];
+    const std::size_t physical_block_id = block_table_[physical_block_index];
 
-    // 防御性检查，避免返回已经失效的映射。
     if (!manager_.is_allocated(physical_block_id)) {
         return std::nullopt;
     }
 
-    return TokenLocation{ physical_block_id, block_offset };
+    return PhysicalBlockLocation{ physical_block_id, block_offset };
 }
 
 bool BlockTable::release_all() {
@@ -74,7 +70,6 @@ bool BlockTable::release_all() {
             continue;
         }
 
-        // 释放失败的 Block 保留在 BlockTable 中。
         *output++    = *it;
         all_released = false;
     }

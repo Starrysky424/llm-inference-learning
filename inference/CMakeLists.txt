@@ -6,7 +6,6 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# 开启警告
 if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     add_compile_options(
         -Wall
@@ -15,10 +14,8 @@ if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     )
 endif()
 
-# 头文件目录
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/include)
 
-# 核心模块
 add_library(inference_core
     src/tensor.cpp
     src/attention.cpp
@@ -29,7 +26,6 @@ add_library(inference_core
     src/topk_policy.cpp
 )
 
-# 测试
 enable_testing()
 
 add_executable(test_attention
@@ -62,9 +58,15 @@ add_executable(test_sampler
 target_link_libraries(test_sampler PRIVATE inference_core)
 add_test(NAME test_sampler COMMAND test_sampler)
 
-# Top-K 压缩策略测试
 add_executable(test_topk_policy
     tests/test_topk_policy.cpp
 )
 target_link_libraries(test_topk_policy PRIVATE inference_core)
 add_test(NAME test_topk_policy COMMAND test_topk_policy)
+
+# Logical Position / Physical Slot / Physical Block 映射专项测试。
+add_executable(test_position_mapping
+    tests/test_position_mapping.cpp
+)
+target_link_libraries(test_position_mapping PRIVATE inference_core)
+add_test(NAME test_position_mapping COMMAND test_position_mapping)
