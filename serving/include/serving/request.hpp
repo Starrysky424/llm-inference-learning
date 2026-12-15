@@ -50,6 +50,16 @@ struct InferenceRequest {
     SamplingParams sampling;
 };
 
+// Serving API 的内部推理结果表示。
+// 由推理后端产生，供响应层使用。
+struct InferenceResult {
+    // 模型生成的文本。
+    std::string text;
+
+    // 本次生成的 Token 数量。
+    std::uint32_t generated_tokens = 0;
+};
+
 // 请求参数限制。
 // 这些是项目 API 的工程配置，不是 HTTP Parser 的限制。
 struct RequestLimits {

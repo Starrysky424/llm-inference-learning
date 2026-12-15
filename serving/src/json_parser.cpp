@@ -1,6 +1,8 @@
 
 #include "serving/json_parser.hpp"
 
+
+
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -199,4 +201,15 @@ InferenceRequest JsonParser::parse(std::string_view json_body) const {
     return convert_json_to_request(root, limits_);
 }
 
+std::string serialize_inference_result_json(const InferenceResult & result) {
+    nlohmann::json json;
+
+    json["text"]             = result.text;
+    json["generated_tokens"] = result.generated_tokens;
+
+    // 将 JSON 对象编码为 UTF-8 JSON 字符串。
+    return json.dump();
+}
 }  // namespace serving
+
+

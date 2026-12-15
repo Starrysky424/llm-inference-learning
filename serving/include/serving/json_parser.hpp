@@ -4,6 +4,7 @@
 #include "serving/http.hpp"
 #include "serving/request.hpp"
 
+#include <string>
 #include <string_view>
 
 namespace serving {
@@ -23,5 +24,9 @@ class JsonParser {
   private:
     RequestLimits limits_;
 };
+
+// 将内部 InferenceResult 序列化为 JSON 字符串。
+// 只负责 JSON 数据转换，不负责 HTTP Header 和网络发送。
+[[nodiscard]] std::string serialize_inference_result_json(const InferenceResult & result);
 
 }  // namespace serving
