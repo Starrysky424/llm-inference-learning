@@ -52,8 +52,6 @@ struct RequestLimits {
 
 void validate_inference_request(const InferenceRequest & request, const RequestLimits & limits = {});
 
-// 与网络库中的 RegistrationId 对应。
-// 不直接依赖网络库的 Connection 类型。
 using RegistrationId = std::uint64_t;
 using RequestId      = std::uint64_t;
 
@@ -61,7 +59,6 @@ enum class RequestState : std::uint8_t { Waiting, Running, Finished, Cancelled, 
 
 [[nodiscard]] const char * to_string(RequestState state) noexcept;
 
-// 单个推理请求的生命周期对象。
 class Request {
   public:
     using Clock = std::chrono::steady_clock;
@@ -79,23 +76,23 @@ class Request {
 
     [[nodiscard]] bool is_terminal() const;
 
-    // 只能 Waiting -> Running。
+    // Waiting -> Running
     bool try_start();
 
-    // 只能 Running -> Finished。
+    // Running -> Finished
     bool try_finish(InferenceResult result);
 
-    // Waiting / Running -> Cancelled。
+    // Waiting / Running -> Cancelled
     bool try_cancel();
 
-    // Waiting / Running -> Timeout。
+    // Waiting / Running -> Timeout
     bool try_timeout();
 
-    // Waiting / Running -> Error。
+    // Waiting / Running -> Error
     bool try_fail(int status_code, std::string message);
 
-    // 获取输入和结果的副本，避免外部直接修改内部状态。
-    [[nodiscard]] InferenceRequest input() const;
+    // 资源释放前返回输入副本，释放后返回 nullopt。
+    [[nodiscard]] std::optional<InferenceRequest> input() const;
 
     [[nodiscard]] std::optional<InferenceResult> result() const;
 
@@ -107,8 +104,11 @@ class Request {
 
     [[nodiscard]] Clock::time_point updated_at() const;
 
+    // 非终态返回 nullopt。
+    [[nodiscard]] std::optional<Clock::time_point> finished_at() const;
+
     // 只允许终态请求释放资源。
-    // 多次调用只有第一次有效。
+    // 重复调用不会重复释放。
     bool release_resources();
 
     [[nodiscard]] bool resources_released() const;
@@ -135,6 +135,8 @@ class Request {
     const Clock::time_point created_at_;
 
     Clock::time_point updated_at_;
+
+    std::optional<Clock::time_point> finished_at_;
 
     bool resources_released_{ false };
 };

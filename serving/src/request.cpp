@@ -124,10 +124,15 @@ bool Request::try_finish(InferenceResult result) {
         return false;
     }
 
+    // 先保存结果，再转换状态。
+    // 如果保存结果发生异常，状态仍然保持 Running。
     result_ = std::move(result);
 
-    state_      = RequestState::Finished;
-    updated_at_ = Clock::now();
+    const auto now = Clock::now();
+
+    state_       = RequestState::Finished;
+    updated_at_  = now;
+    finished_at_ = now;
 
     return true;
 }
@@ -139,8 +144,11 @@ bool Request::try_cancel() {
         return false;
     }
 
-    state_      = RequestState::Cancelled;
-    updated_at_ = Clock::now();
+    const auto now = Clock::now();
+
+    state_       = RequestState::Cancelled;
+    updated_at_  = now;
+    finished_at_ = now;
 
     return true;
 }
@@ -152,8 +160,11 @@ bool Request::try_timeout() {
         return false;
     }
 
-    state_      = RequestState::Timeout;
-    updated_at_ = Clock::now();
+    const auto now = Clock::now();
+
+    state_       = RequestState::Timeout;
+    updated_at_  = now;
+    finished_at_ = now;
 
     return true;
 }
@@ -165,20 +176,24 @@ bool Request::try_fail(int status_code, std::string message) {
         return false;
     }
 
-    status_code_   = status_code;
+    // 保存异常信息后再进入 Error 状态。
     error_message_ = std::move(message);
+    status_code_   = status_code;
 
-    state_      = RequestState::Error;
-    updated_at_ = Clock::now();
+    const auto now = Clock::now();
+
+    state_       = RequestState::Error;
+    updated_at_  = now;
+    finished_at_ = now;
 
     return true;
 }
 
-InferenceRequest Request::input() const {
+std::optional<InferenceRequest> Request::input() const {
     std::lock_guard<std::mutex> lock(mutex_);
 
     if (resources_released_) {
-        throw std::logic_error("Request input has already been released");
+        return std::nullopt;
     }
 
     return input_;
@@ -208,19 +223,28 @@ Request::Clock::time_point Request::updated_at() const {
     return updated_at_;
 }
 
+std::optional<Request::Clock::time_point> Request::finished_at() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return finished_at_;
+}
+
 bool Request::release_resources() {
     std::lock_guard<std::mutex> lock(mutex_);
 
-    if (!is_terminal_state(state_) || resources_released_) {
+    // 只允许终态请求释放资源。
+    if (!is_terminal_state(state_)) {
         return false;
     }
 
-    resources_released_ = true;
+    // 幂等：重复释放直接返回 false。
+    if (resources_released_) {
+        return false;
+    }
 
     input_.prompt.clear();
-    input_.prompt.shrink_to_fit();
-
     result_.reset();
+
+    resources_released_ = true;
 
     return true;
 }
