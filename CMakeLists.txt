@@ -230,7 +230,8 @@ endif()
 #
 
 add_subdirectory(src)
-
+# Serving: LLM inference backend and baseline benchmark
+add_subdirectory(serving)
 #
 # utils, programs, examples and tests
 #
