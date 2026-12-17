@@ -4,6 +4,7 @@
 #include <chrono>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 
 namespace serving {
 
@@ -13,6 +14,12 @@ using Clock = std::chrono::steady_clock;
 
 double elapsed_ms(const Clock::time_point & begin, const Clock::time_point & end) {
     return std::chrono::duration<double, std::milli>(end - begin).count();
+}
+
+void check_cancelled(const InferenceBackend::CancelCheck & should_cancel) {
+    if (should_cancel && should_cancel()) {
+        throw InferenceCancelled();
+    }
 }
 
 }  // namespace
@@ -73,13 +80,11 @@ bool LlamaBackend::load(const std::string & model_path, const LlamaBackendConfig
 
     llama_context_params context_params = llama_context_default_params();
 
-    context_params.n_ctx   = config_.n_ctx;
-    context_params.n_batch = config_.n_batch;
-
+    context_params.n_ctx           = config_.n_ctx;
+    context_params.n_batch         = config_.n_batch;
     context_params.n_threads       = config_.n_threads;
     context_params.n_threads_batch = config_.n_threads;
 
-    // 本程序自行计时，关闭 llama.cpp 内部性能计时。
     context_params.no_perf = true;
 
     context_ = llama_init_from_model(model_, context_params);
@@ -101,7 +106,7 @@ std::string LlamaBackend::token_to_piece(llama_token token) const {
     int32_t size = llama_token_to_piece(vocab_, token, buffer.data(), static_cast<int32_t>(buffer.size()), 0, true);
 
     if (size < 0) {
-        buffer.resize(static_cast<size_t>(-size));
+        buffer.resize(static_cast<std::size_t>(-size));
 
         size = llama_token_to_piece(vocab_, token, buffer.data(), static_cast<int32_t>(buffer.size()), 0, true);
     }
@@ -110,10 +115,22 @@ std::string LlamaBackend::token_to_piece(llama_token token) const {
         throw std::runtime_error("failed to convert token to text");
     }
 
-    return std::string(buffer.data(), static_cast<size_t>(size));
+    return std::string(buffer.data(), static_cast<std::size_t>(size));
 }
 
+// 兼容原有 serving_bench。
 LlamaGenerationResult LlamaBackend::generate(const std::string & prompt, int32_t max_new_tokens) {
+    return generate_impl(prompt, max_new_tokens, {});
+}
+
+// AsyncEngine 使用的接口。
+LlamaGenerationResult LlamaBackend::generate(const InferenceRequest & request, const CancelCheck & should_cancel) {
+    return generate_impl(request.prompt, static_cast<int32_t>(request.max_new_tokens), should_cancel);
+}
+
+LlamaGenerationResult LlamaBackend::generate_impl(const std::string & prompt,
+                                                  int32_t             max_new_tokens,
+                                                  const CancelCheck & should_cancel) {
     if (!is_loaded()) {
         throw std::runtime_error("backend is not loaded");
     }
@@ -126,14 +143,15 @@ LlamaGenerationResult LlamaBackend::generate(const std::string & prompt, int32_t
         throw std::invalid_argument("max_new_tokens must be positive");
     }
 
-    // 每次测试前清理上一轮请求的 KV Cache 元数据。
-    // 不改变 KV Cache 的分配容量。
+    check_cancelled(should_cancel);
+
+    // 每次请求开始前清理上一轮 KV Cache 元数据。
     llama_memory_clear(llama_get_memory(context_), false);
 
     const auto request_start = Clock::now();
 
     // 1. Tokenize
-    if (prompt.size() > static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
+    if (prompt.size() > static_cast<std::size_t>(std::numeric_limits<int32_t>::max())) {
         throw std::runtime_error("prompt is too large");
     }
 
@@ -145,7 +163,7 @@ LlamaGenerationResult LlamaBackend::generate(const std::string & prompt, int32_t
         throw std::runtime_error("unexpected tokenize result");
     }
 
-    std::vector<llama_token> prompt_tokens(static_cast<size_t>(-required_tokens));
+    std::vector<llama_token> prompt_tokens(static_cast<std::size_t>(-required_tokens));
 
     const int32_t actual_tokens = llama_tokenize(vocab_, prompt.c_str(), prompt_size, prompt_tokens.data(),
                                                  static_cast<int32_t>(prompt_tokens.size()), true, true);
@@ -154,7 +172,7 @@ LlamaGenerationResult LlamaBackend::generate(const std::string & prompt, int32_t
         throw std::runtime_error("failed to tokenize prompt");
     }
 
-    prompt_tokens.resize(static_cast<size_t>(actual_tokens));
+    prompt_tokens.resize(static_cast<std::size_t>(actual_tokens));
 
     if (prompt_tokens.empty()) {
         throw std::runtime_error("prompt produced no tokens");
@@ -164,24 +182,29 @@ LlamaGenerationResult LlamaBackend::generate(const std::string & prompt, int32_t
         throw std::runtime_error("prompt tokens exceed configured n_batch");
     }
 
-    if (prompt_tokens.size() + static_cast<size_t>(max_new_tokens) > config_.n_ctx) {
+    if (prompt_tokens.size() + static_cast<std::size_t>(max_new_tokens) > config_.n_ctx) {
         throw std::runtime_error("prompt and output exceed configured n_ctx");
     }
 
     LlamaGenerationResult result;
     result.prompt_tokens = actual_tokens;
 
+    check_cancelled(should_cancel);
+
     // 2. Prefill
     llama_batch prompt_batch = llama_batch_get_one(prompt_tokens.data(), actual_tokens);
 
-    const int32_t decode_result = llama_decode(context_, prompt_batch);
+    const int32_t prefill_result = llama_decode(context_, prompt_batch);
 
-    if (decode_result != 0) {
+    if (prefill_result != 0) {
         throw std::runtime_error("prompt prefill failed");
     }
 
+    // Prefill 返回后检查取消。
+    check_cancelled(should_cancel);
+
     // 3. Greedy Sampling
-    // 固定采样策略，避免采样随机性影响基线对比。
+    // 保留原有基线采样策略。
     llama_sampler * sampler = llama_sampler_init_greedy();
 
     if (sampler == nullptr) {
@@ -198,7 +221,9 @@ LlamaGenerationResult LlamaBackend::generate(const std::string & prompt, int32_t
         }
     } sampler_guard{ sampler };
 
-    // 4. 生成第一个 Token
+    // 4. 第一个 Token
+    check_cancelled(should_cancel);
+
     llama_token current_token = llama_sampler_sample(sampler, context_, -1);
 
     if (llama_vocab_is_eog(vocab_, current_token)) {
@@ -214,8 +239,10 @@ LlamaGenerationResult LlamaBackend::generate(const std::string & prompt, int32_t
 
     auto last_token_time = first_token_time;
 
-    // 5. Decode 后续 Token
+    // 5. 后续 Decode
     while (result.generated_tokens < max_new_tokens) {
+        check_cancelled(should_cancel);
+
         llama_batch batch = llama_batch_get_one(&current_token, 1);
 
         const int32_t rc = llama_decode(context_, batch);
@@ -223,6 +250,10 @@ LlamaGenerationResult LlamaBackend::generate(const std::string & prompt, int32_t
         if (rc != 0) {
             throw std::runtime_error("decode failed");
         }
+
+        // llama_decode 期间发生取消时，
+        // 只能在本次调用返回后停止后续 Decode。
+        check_cancelled(should_cancel);
 
         const llama_token next_token = llama_sampler_sample(sampler, context_, -1);
 
@@ -238,7 +269,7 @@ LlamaGenerationResult LlamaBackend::generate(const std::string & prompt, int32_t
         last_token_time = Clock::now();
     }
 
-    // 6. 计算性能指标
+    // 6. 性能指标
     if (result.generated_tokens > 1) {
         result.tpot_ms =
             elapsed_ms(first_token_time, last_token_time) / static_cast<double>(result.generated_tokens - 1);

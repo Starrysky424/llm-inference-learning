@@ -2,6 +2,7 @@
 #pragma once
 
 #include "llama.h"
+#include "serving/backend.hpp"
 
 #include <cstdint>
 #include <string>
@@ -15,37 +16,29 @@ struct LlamaBackendConfig {
     int32_t  n_threads = 4;
 };
 
-struct LlamaGenerationResult {
-    std::string text;
-
-    int32_t prompt_tokens    = 0;
-    int32_t generated_tokens = 0;
-
-    // 从开始处理请求到第一个 Token 生成完成。
-    double ttft_ms = 0.0;
-
-    // 第一个 Token 到最后一个 Token 之间的平均间隔。
-    double tpot_ms = 0.0;
-
-    // 从开始处理请求到生成结束的端到端吞吐量。
-    double tokens_per_second = 0.0;
-};
-
-class LlamaBackend {
+class LlamaBackend final : public InferenceBackend {
   public:
     LlamaBackend();
-    ~LlamaBackend();
+    ~LlamaBackend() override;
 
     LlamaBackend(const LlamaBackend &)             = delete;
     LlamaBackend & operator=(const LlamaBackend &) = delete;
 
     bool load(const std::string & model_path, const LlamaBackendConfig & config);
 
+    // 保留原有接口，供 serving_bench 使用。
     LlamaGenerationResult generate(const std::string & prompt, int32_t max_new_tokens);
+
+    // 异步 Serving 使用的接口。
+    LlamaGenerationResult generate(const InferenceRequest & request, const CancelCheck & should_cancel) override;
 
     bool is_loaded() const noexcept;
 
   private:
+    LlamaGenerationResult generate_impl(const std::string & prompt,
+                                        int32_t             max_new_tokens,
+                                        const CancelCheck & should_cancel);
+
     std::string token_to_piece(llama_token token) const;
 
   private:

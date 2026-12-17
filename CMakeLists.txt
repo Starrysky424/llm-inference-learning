@@ -230,13 +230,16 @@ endif()
 #
 
 add_subdirectory(src)
-# Serving: LLM inference backend and baseline benchmark
-add_subdirectory(serving)
-#
-# utils, programs, examples and tests
-#
 
+# 第三方依赖先创建。
 add_subdirectory(vendor)
+
+# 接入自研网络库 Submodule。
+set(NETWORK_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
+add_subdirectory(network)
+
+# LLM Serving。
+add_subdirectory(serving)
 
 if (LLAMA_BUILD_COMMON)
     add_subdirectory(common)
