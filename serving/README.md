@@ -14,13 +14,17 @@
 - 流式输出按完整 UTF-8 字符回调，跨 Token 的多字节字符会被拼接；结束时丢弃不完整的尾部字节。
 - 网络层解码错误（非法 Content-Length、超限等）通过回调交给 Serving 返回对应 4xx 响应后再关闭连接。
 
-## 尚未完成
+## 范围说明（明确不做）
 
-- **Recent Window 真实 KV Cache 集成未实现**：按要求本次只修改 `serving/` 与 `network/`，未改动 llama.cpp 核心。当前 `kv_compression.hpp/cpp` 仍为占位文件，`LlamaBackend` 每个请求开始前调用 `llama_memory_clear`，不存在压缩开关与 A/B 路径。
+- **Recent Window 真实 KV Cache 集成已明确不做**：本次只修改 `serving/` 与 `network/`，未改动 llama.cpp 核心。`kv_compression.hpp/cpp` 仍为占位文件，`LlamaBackend` 每个请求开始前调用 `llama_memory_clear`，不存在压缩开关与 A/B 路径。
 - `Top-K` 策略接口未实现。
 - 采样参数虽被 JSON Parser 解析与校验，但 `LlamaBackend` 当前固定使用 greedy sampling。
 - 不支持 Chunked Request Body / HTTP Pipeline / Multipart（按设计第一版不支持）。
 - 客户端发送请求后立即半关闭（FIN）会被视为断开并取消请求；这是为保证“客户端断开及时取消”的取舍。
+
+## 实验记录
+
+未压缩基线实验脚本、原始 CSV 与结果汇总见 [`benchmark/README.md`](benchmark/README.md)。
 
 ## 构建与测试
 
