@@ -92,6 +92,11 @@ class Utf8StreamDecoder {
 
     void reset() { pending_.clear(); }
 
+    // 生成结束时丢弃未组成完整字符的尾部字节。
+    // 例如 max_new_tokens 恰好截断在多字节 UTF-8 字符中间时，
+    // 保留这些字节会输出非法 UTF-8。
+    void discard_pending() { pending_.clear(); }
+
     [[nodiscard]] bool has_pending_bytes() const noexcept { return !pending_.empty(); }
 
   private:

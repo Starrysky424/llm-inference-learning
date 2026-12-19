@@ -1,6 +1,8 @@
 
 #include "serving/llama_backend.hpp"
 
+#include "serving/utf8_stream.hpp"
+
 #include <chrono>
 #include <limits>
 #include <stdexcept>
@@ -120,17 +122,25 @@ std::string LlamaBackend::token_to_piece(llama_token token) const {
 
 // 兼容原有 serving_bench。
 LlamaGenerationResult LlamaBackend::generate(const std::string & prompt, int32_t max_new_tokens) {
-    return generate_impl(prompt, max_new_tokens, {});
+    return generate_impl(prompt, max_new_tokens, {}, {});
 }
 
-// AsyncEngine 使用的接口。
+// 非流式请求。
 LlamaGenerationResult LlamaBackend::generate(const InferenceRequest & request, const CancelCheck & should_cancel) {
-    return generate_impl(request.prompt, static_cast<int32_t>(request.max_new_tokens), should_cancel);
+    return generate_impl(request.prompt, static_cast<int32_t>(request.max_new_tokens), should_cancel, {});
 }
 
-LlamaGenerationResult LlamaBackend::generate_impl(const std::string & prompt,
-                                                  int32_t             max_new_tokens,
-                                                  const CancelCheck & should_cancel) {
+// 流式 / 非流式统一入口。
+LlamaGenerationResult LlamaBackend::generate(const InferenceRequest & request,
+                                             const CancelCheck &      should_cancel,
+                                             const TokenCallback &    on_token) {
+    return generate_impl(request.prompt, static_cast<int32_t>(request.max_new_tokens), should_cancel, on_token);
+}
+
+LlamaGenerationResult LlamaBackend::generate_impl(const std::string &   prompt,
+                                                  int32_t               max_new_tokens,
+                                                  const CancelCheck &   should_cancel,
+                                                  const TokenCallback & on_token) {
     if (!is_loaded()) {
         throw std::runtime_error("backend is not loaded");
     }
@@ -189,6 +199,24 @@ LlamaGenerationResult LlamaBackend::generate_impl(const std::string & prompt,
     LlamaGenerationResult result;
     result.prompt_tokens = actual_tokens;
 
+    // 按完整 UTF-8 字符整理 Token 字节流。
+    // 单个 Token 可能只是多字节字符的一部分，只有凑成完整字符后才输出。
+    Utf8StreamDecoder utf8_decoder;
+
+    auto emit_token = [&](llama_token token) {
+        const std::string piece = token_to_piece(token);
+
+        std::string complete = utf8_decoder.push(piece);
+
+        if (!complete.empty()) {
+            result.text += complete;
+
+            if (on_token) {
+                on_token(complete);
+            }
+        }
+    };
+
     check_cancelled(should_cancel);
 
     // 2. Prefill
@@ -227,10 +255,11 @@ LlamaGenerationResult LlamaBackend::generate_impl(const std::string & prompt,
     llama_token current_token = llama_sampler_sample(sampler, context_, -1);
 
     if (llama_vocab_is_eog(vocab_, current_token)) {
+        utf8_decoder.discard_pending();
         return result;
     }
 
-    result.text += token_to_piece(current_token);
+    emit_token(current_token);
     result.generated_tokens = 1;
 
     const auto first_token_time = Clock::now();
@@ -263,11 +292,14 @@ LlamaGenerationResult LlamaBackend::generate_impl(const std::string & prompt,
 
         current_token = next_token;
 
-        result.text += token_to_piece(current_token);
+        emit_token(current_token);
         ++result.generated_tokens;
 
         last_token_time = Clock::now();
     }
+
+    // 丢弃因 max_new_tokens 截断而残留的不完整 UTF-8 尾部字节。
+    utf8_decoder.discard_pending();
 
     // 6. 性能指标
     if (result.generated_tokens > 1) {

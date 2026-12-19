@@ -23,10 +23,18 @@ Server::Server(EventLoop & loop, InferenceBackend & backend, ServerConfig config
         throw std::invalid_argument("result_poll_interval must be positive");
     }
 
+    if (config_.request_timeout.count() <= 0) {
+        throw std::invalid_argument("request_timeout must be positive");
+    }
+
     loop_.setDecoder(std::make_unique<HttpFrameDecoder>());
 
     loop_.set_message_callback(
         [this](Connection & connection, const std::string & message) { on_message(connection, message); });
+
+    loop_.set_decode_error_callback([this](Connection & connection, const std::exception_ptr & error) {
+        on_decode_error(connection, error);
+    });
 
     loop_.set_connection_close_callback(
         [this](RegistrationId registration_id) { on_connection_close(registration_id); });
@@ -73,6 +81,8 @@ void Server::on_message(Connection & connection, const std::string & raw_request
             return;
         }
 
+        schedule_timeout(request);
+
         // 非流式请求：等待完整结果，最终返回 JSON。
         if (!input.stream) {
             return;
@@ -98,9 +108,70 @@ void Server::on_message(Connection & connection, const std::string & raw_request
     }
 }
 
+void Server::on_decode_error(Connection & connection, const std::exception_ptr & error) {
+    const auto registration_id = loop_.getConnectionRegistrationId(connection.fd());
+
+    if (!registration_id.has_value()) {
+        return;
+    }
+
+    int         status_code = 400;
+    std::string message     = "malformed HTTP request";
+
+    if (error) {
+        try {
+            std::rethrow_exception(error);
+        } catch (const HttpParseError & parse_error) {
+            status_code = parse_error.status_code();
+            message     = parse_error.what();
+        } catch (const std::exception & std_error) {
+            message = std_error.what();
+        } catch (...) {
+        }
+    }
+
+    // 网络层会在错误响应写完后关闭该连接。
+    send_response(*registration_id, status_code, make_error_json(message));
+}
+
 void Server::on_connection_close(RegistrationId registration_id) {
     // 客户端断开时，取消该连接关联的全部非终态请求。
+    const auto requests = request_manager_.find_by_connection(registration_id);
+
+    for (const auto & request : requests) {
+        cancel_timeout(request->id());
+    }
+
     request_manager_.cancel_by_connection(registration_id);
+}
+
+void Server::schedule_timeout(const std::shared_ptr<Request> & request) {
+    const RequestId request_id = request->id();
+
+    std::weak_ptr<Request> weak_request = request;
+
+    const auto timer_id = loop_.runAfter(config_.request_timeout, [this, request_id, weak_request] {
+        request_timers_.erase(request_id);
+
+        if (auto req = weak_request.lock()) {
+            req->try_timeout();
+        }
+    });
+
+    request_timers_[request_id] = timer_id;
+}
+
+void Server::cancel_timeout(RequestId request_id) {
+    const auto it = request_timers_.find(request_id);
+
+    if (it == request_timers_.end()) {
+        return;
+    }
+
+    const TimerQueue::TimerId timer_id = it->second;
+
+    request_timers_.erase(it);
+    loop_.cancelTimer(timer_id);
 }
 
 void Server::drain_results() {
@@ -136,7 +207,11 @@ void Server::drain_results() {
 
             payload["token"] = event->token;
 
-            send_sse_event(request->registration_id(), "token", payload.dump());
+            if (!send_sse_event(request->registration_id(), "token", payload.dump())) {
+                // 发送失败（连接已关闭或输出窗口超限）时取消请求，
+                // 避免继续消费并丢弃后续 Token。
+                request->try_cancel();
+            }
 
             continue;
         }
@@ -203,8 +278,16 @@ void Server::drain_results() {
                 payload["error"] = "request timed out";
 
                 if (send_sse_event(request->registration_id(), "error", payload.dump())) {
-                    send_sse_terminator(request->registration_id());
+                    nlohmann::json done_payload;
+
+                    done_payload["finish_reason"] = "timeout";
+
+                    if (send_sse_event(request->registration_id(), "done", done_payload.dump())) {
+                        send_sse_terminator(request->registration_id());
+                    }
                 }
+            } else {
+                send_response(request->registration_id(), 504, make_error_json("request timed out"));
             }
         }
 
@@ -212,6 +295,7 @@ void Server::drain_results() {
         // 不再尝试向客户端发送响应。
 
         // 只有终态请求才能释放资源并删除索引。
+        cancel_timeout(request->id());
         request_manager_.erase_terminal(request->id());
     }
 }

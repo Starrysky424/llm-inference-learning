@@ -160,4 +160,22 @@ if(BUILD_TESTING)
         COMMAND serving_async_engine_test
     )
 
+    # --------------------------------------------------------
+    # Unit / Integration Tests
+    # --------------------------------------------------------
+
+    function(serving_add_backend_test target source)
+        add_executable(${target} ${source})
+        target_link_libraries(${target} PRIVATE serving_backend)
+        target_compile_features(${target} PRIVATE cxx_std_17)
+        add_test(NAME ${target} COMMAND ${target})
+    endfunction()
+
+    serving_add_backend_test(serving_utf8_stream_test tests/test_utf8_stream.cpp)
+    serving_add_backend_test(serving_request_test tests/test_request.cpp)
+    serving_add_backend_test(serving_request_manager_test tests/test_request_manager.cpp)
+    serving_add_backend_test(serving_http_parser_test tests/test_http_parser.cpp)
+    serving_add_backend_test(serving_json_parser_test tests/test_json_parser.cpp)
+    serving_add_backend_test(serving_server_test tests/test_server.cpp)
+
 endif()
