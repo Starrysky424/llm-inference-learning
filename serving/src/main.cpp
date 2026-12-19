@@ -18,6 +18,8 @@ int main(int argc, char ** argv) {
                       << "[--request-timeout-ms N] "
                       << "[--task-queue-capacity N] "
                       << "[--result-queue-capacity N] "
+                      << "[--output-high-watermark-bytes N] "
+                      << "[--output-low-watermark-bytes N] "
                       << "[network options]\n";
 
             return 1;
@@ -34,6 +36,7 @@ int main(int argc, char ** argv) {
         server_config.engine.task_queue_capacity   = 32;
         server_config.engine.result_queue_capacity = 32;
         server_config.max_output_bytes             = 2 * 1024 * 1024;
+        server_config.output_low_watermark         = 1 * 1024 * 1024;
         server_config.result_poll_interval         = std::chrono::milliseconds(5);
         server_config.request_timeout              = std::chrono::milliseconds(30000);
 
@@ -78,6 +81,22 @@ int main(int argc, char ** argv) {
                 }
 
                 server_config.engine.result_queue_capacity = static_cast<std::size_t>(value);
+            } else if (arg == "--output-high-watermark-bytes") {
+                const long long value = std::stoll(require_value(i, arg.c_str()));
+
+                if (value <= 0) {
+                    throw std::invalid_argument("--output-high-watermark-bytes must be positive");
+                }
+
+                server_config.max_output_bytes = static_cast<std::size_t>(value);
+            } else if (arg == "--output-low-watermark-bytes") {
+                const long long value = std::stoll(require_value(i, arg.c_str()));
+
+                if (value <= 0) {
+                    throw std::invalid_argument("--output-low-watermark-bytes must be positive");
+                }
+
+                server_config.output_low_watermark = static_cast<std::size_t>(value);
             } else {
                 network_argv.push_back(argv[i]);
             }

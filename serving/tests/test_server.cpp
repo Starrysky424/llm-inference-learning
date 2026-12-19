@@ -42,9 +42,14 @@ int pick_free_port() {
 
 class Client {
   public:
-    explicit Client(int port) {
+    explicit Client(int port, int recv_buffer_bytes = 0) {
         fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
         SERVING_CHECK(fd_ >= 0);
+
+        if (recv_buffer_bytes > 0) {
+            const int value = recv_buffer_bytes;
+            SERVING_CHECK(::setsockopt(fd_, SOL_SOCKET, SO_RCVBUF, &value, sizeof(value)) == 0);
+        }
 
         sockaddr_in address{};
         address.sin_family = AF_INET;
@@ -87,7 +92,17 @@ class Client {
 
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
 
-        while (output.find(marker) == std::string::npos) {
+        std::size_t search_from = 0;
+
+        while (true) {
+            if (output.find(marker, search_from) != std::string::npos) {
+                break;
+            }
+
+            if (output.size() >= marker.size()) {
+                search_from = output.size() - marker.size() + 1;
+            }
+
             const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
                 deadline - std::chrono::steady_clock::now());
 
@@ -104,7 +119,7 @@ class Client {
                 break;
             }
 
-            char buffer[4096];
+            char buffer[16384];
             const ssize_t n = ::recv(fd_, buffer, sizeof(buffer), 0);
 
             if (n <= 0) {
@@ -180,7 +195,7 @@ class Client {
 
 class FakeBackend final : public serving::InferenceBackend {
   public:
-    enum class Mode { Echo, Slow, BlockUntilCancelled };
+    enum class Mode { Echo, Slow, BlockUntilCancelled, Burst };
 
     explicit FakeBackend(Mode mode = Mode::Echo) : mode_(mode) {}
 
@@ -225,6 +240,26 @@ class FakeBackend final : public serving::InferenceBackend {
             }
         }
 
+        if (mode_ == Mode::Burst) {
+            const std::string chunk(8192, 'a');
+
+            if (request.stream && on_token) {
+                for (int i = 0; i < 1024; ++i) {
+                    if (should_cancel && should_cancel()) {
+                        ++cancelled_;
+                        throw serving::InferenceCancelled();
+                    }
+
+                    on_token(chunk);
+                }
+            }
+
+            serving::LlamaGenerationResult result;
+            result.text             = "burst";
+            result.generated_tokens = 1024;
+            return result;
+        }
+
         if (request.stream && on_token) {
             on_token("你");
             on_token("好");
@@ -258,11 +293,14 @@ Config make_config(int port) {
 }
 
 serving::ServerConfig make_server_config(int timeout_ms, std::size_t task_capacity = 8,
-                                         std::size_t result_capacity = 32) {
+                                         std::size_t result_capacity = 32,
+                                         std::size_t high_watermark = 1024 * 1024,
+                                         std::size_t low_watermark = 512 * 1024) {
     serving::ServerConfig config;
     config.engine.task_queue_capacity   = task_capacity;
     config.engine.result_queue_capacity = result_capacity;
-    config.max_output_bytes             = 1024 * 1024;
+    config.max_output_bytes             = high_watermark;
+    config.output_low_watermark         = low_watermark;
     config.result_poll_interval         = 5ms;
     config.request_timeout              = std::chrono::milliseconds(timeout_ms);
     return config;
@@ -276,11 +314,13 @@ struct Harness {
     std::thread           loop_thread;
 
     Harness(FakeBackend::Mode mode, int timeout_ms, std::size_t task_capacity = 8,
-            std::size_t result_capacity = 32) :
+            std::size_t result_capacity = 32, std::size_t high_watermark = 1024 * 1024,
+            std::size_t low_watermark = 512 * 1024) :
         config(make_config(pick_free_port())),
         loop(config),
         backend(mode),
-        server(loop, backend, make_server_config(timeout_ms, task_capacity, result_capacity)) {
+        server(loop, backend,
+               make_server_config(timeout_ms, task_capacity, result_capacity, high_watermark, low_watermark)) {
         loop_thread = std::thread([this] { loop.run(); });
         std::this_thread::sleep_for(30ms);
     }
@@ -448,6 +488,31 @@ int main() {
         const std::string response = client.read_http_response(1500);
         SERVING_CHECK(response.find("HTTP/1.1 400 Bad Request") != std::string::npos);
         SERVING_CHECK(response.find("invalid Content-Length") != std::string::npos);
+    }
+
+    // 9. 慢客户端：输出达到高水位暂停、低水位恢复，不直接断开连接。
+    {
+        Harness harness(FakeBackend::Mode::Burst, 15000, 4, 4, 32 * 1024, 16 * 1024);
+
+        Client client(harness.port(), 4096);
+        client.send_all(make_request(R"({"prompt":"burst","max_new_tokens":1024,"stream":true})"));
+
+        // 先不读取，让服务端输出缓冲区达到高水位进入暂停。
+        std::this_thread::sleep_for(300ms);
+
+        const std::string response = client.read_until("0\r\n\r\n", 15000);
+
+        std::size_t token_events = 0;
+        std::size_t pos          = 0;
+
+        while ((pos = response.find("event: token", pos)) != std::string::npos) {
+            ++token_events;
+            pos += 12;
+        }
+
+        SERVING_CHECK(token_events == 1024);
+        SERVING_CHECK(response.find("event: done") != std::string::npos);
+        SERVING_CHECK(response.find("0\r\n\r\n") != std::string::npos);
     }
 
     std::cout << "Server integration test passed\n";

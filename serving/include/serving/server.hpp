@@ -10,18 +10,23 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <exception>
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace serving {
 
 struct ServerConfig {
     AsyncEngineConfig engine;
 
-    // 单条连接允许积压的最大网络输出字节数。
+    // 单条连接网络输出高水位：达到后暂停发送 Token，不关闭连接。
     std::size_t max_output_bytes = 2 * 1024 * 1024;
+
+    // 单条连接网络输出低水位：回落到该值以下后恢复发送。
+    std::size_t output_low_watermark = 1 * 1024 * 1024;
 
     // EventLoop 消费推理事件的轮询间隔。
     std::chrono::milliseconds result_poll_interval{ 5 };
@@ -51,6 +56,11 @@ class Server {
     void schedule_timeout(const std::shared_ptr<Request> & request);
 
     void cancel_timeout(RequestId request_id);
+
+    // 发送数据；达到网络输出高水位时缓存在 Serving 侧等待恢复回调。
+    bool enqueue_output(RegistrationId registration_id, const std::string & data);
+
+    void on_write_resume(RegistrationId registration_id);
 
     // 普通 JSON 响应。
     bool send_response(RegistrationId registration_id, int status_code, const std::string & json);
@@ -84,6 +94,17 @@ class Server {
     TimerQueue::TimerId result_timer_id_{ 0 };
 
     std::unordered_map<RequestId, TimerQueue::TimerId> request_timers_;
+
+    struct PendingOutput {
+        std::deque<std::string> chunks;
+        std::size_t             bytes = 0;
+    };
+
+    // RegistrationId -> 因高水位暂未写入网络层的待发送数据。
+    std::unordered_map<RegistrationId, PendingOutput> pending_output_;
+
+    // 当前处于输出暂停状态的连接。
+    std::unordered_set<RegistrationId> paused_output_;
 };
 
 }  // namespace serving

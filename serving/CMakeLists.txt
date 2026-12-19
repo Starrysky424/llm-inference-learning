@@ -177,5 +177,9 @@ if(BUILD_TESTING)
     serving_add_backend_test(serving_http_parser_test tests/test_http_parser.cpp)
     serving_add_backend_test(serving_json_parser_test tests/test_json_parser.cpp)
     serving_add_backend_test(serving_server_test tests/test_server.cpp)
+    serving_add_backend_test(serving_real_model_test tests/test_real_model.cpp)
+
+    # 未设置 SERVING_TEST_MODEL 时跳过真实模型测试。
+    set_tests_properties(serving_real_model_test PROPERTIES SKIP_RETURN_CODE 77)
 
 endif()

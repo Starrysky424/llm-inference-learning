@@ -35,6 +35,9 @@ class RequestManager {
     // 移除终态请求并释放其资源。
     bool erase_terminal(RequestId request_id);
 
+    // 停服收尾：确保所有请求进入终态、释放资源并清空索引。
+    void shutdown();
+
     [[nodiscard]] std::size_t size() const;
 
   private:

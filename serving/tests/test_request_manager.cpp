@@ -65,6 +65,25 @@ int main() {
     SERVING_CHECK(manager.size() == 0);
     SERVING_CHECK(manager.find_by_connection(200).empty());
 
+    // shutdown：未终态请求进入终态并释放资源，索引清空。
+    {
+        serving::RequestManager shutdown_manager;
+
+        auto a = shutdown_manager.create(300, make_input("a"));
+        auto b = shutdown_manager.create(300, make_input("b"));
+
+        SERVING_CHECK(a->try_start());
+
+        shutdown_manager.shutdown();
+
+        SERVING_CHECK(a->state() == serving::RequestState::Cancelled);
+        SERVING_CHECK(b->state() == serving::RequestState::Cancelled);
+        SERVING_CHECK(a->resources_released());
+        SERVING_CHECK(b->resources_released());
+        SERVING_CHECK(shutdown_manager.size() == 0);
+        SERVING_CHECK(shutdown_manager.find_by_connection(300).empty());
+    }
+
     std::cout << "RequestManager test passed\n";
     return 0;
 }

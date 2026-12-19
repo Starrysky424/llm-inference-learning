@@ -249,6 +249,37 @@ int main() {
         engine.stop();
     }
 
+    // --------------------------------------------------------
+    // Test 6: stop() 时在途和排队请求都进入终态并释放资源。
+    // --------------------------------------------------------
+    {
+        FakeBackend backend(FakeBackend::Mode::BlockUntilCancelled);
+
+        serving::AsyncEngineConfig config;
+        config.task_queue_capacity   = 4;
+        config.result_queue_capacity = 2;
+
+        serving::AsyncEngine engine(backend, config);
+
+        auto r1 = std::make_shared<serving::Request>(8, 100, make_input());
+        auto r2 = std::make_shared<serving::Request>(9, 100, make_input());
+
+        SERVING_CHECK(engine.submit(r1));
+
+        while (backend.started() == 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+
+        SERVING_CHECK(engine.submit(r2));
+
+        engine.stop();
+
+        SERVING_CHECK(r1->is_terminal());
+        SERVING_CHECK(r1->state() == serving::RequestState::Cancelled);
+        SERVING_CHECK(r2->is_terminal());
+        SERVING_CHECK(r2->state() == serving::RequestState::Cancelled);
+    }
+
     std::cout << "AsyncEngine test passed\n";
     return 0;
 }

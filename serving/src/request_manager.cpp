@@ -158,6 +158,21 @@ bool RequestManager::erase_terminal(RequestId request_id) {
     return true;
 }
 
+void RequestManager::shutdown() {
+    std::lock_guard<std::mutex> lock(mutex_);
+
+    for (auto & [request_id, request] : requests_) {
+        if (!request->is_terminal()) {
+            request->try_cancel();
+        }
+
+        request->release_resources();
+    }
+
+    requests_.clear();
+    connection_requests_.clear();
+}
+
 std::size_t RequestManager::size() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return requests_.size();

@@ -65,7 +65,7 @@ class AsyncEngine {
 
     bool publish_token(const std::shared_ptr<Request> & request, std::string token);
 
-    void publish_completion(const std::shared_ptr<Request> & request);
+    bool publish_completion(const std::shared_ptr<Request> & request);
 
   private:
     InferenceBackend & backend_;

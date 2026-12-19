@@ -53,15 +53,20 @@ bool AsyncEngine::publish_token(const std::shared_ptr<Request> & request, std::s
     return result_queue_.push_wait(std::move(event));
 }
 
-void AsyncEngine::publish_completion(const std::shared_ptr<Request> & request) {
+bool AsyncEngine::publish_completion(const std::shared_ptr<Request> & request) {
     InferenceCompletion event;
 
     event.request = request;
     event.type    = InferenceEventType::Completed;
 
-    // 结果队列满时等待 EventLoop 消费。
-    // 服务退出关闭队列后，push_wait 返回 false。
-    result_queue_.push_wait(std::move(event));
+    // 正常运行时结果队列满则阻塞等待 EventLoop 消费。
+    // 停服时队列可能已关闭，改为非阻塞投递，避免 Worker 卡死；
+    // 请求已经进入终态，剩余清理由 Server 停服收尾流程完成。
+    if (stopping_.load(std::memory_order_acquire)) {
+        return result_queue_.try_push(std::move(event));
+    }
+
+    return result_queue_.push_wait(std::move(event));
 }
 
 void AsyncEngine::worker_loop() {

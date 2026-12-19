@@ -19,6 +19,10 @@ Server::Server(EventLoop & loop, InferenceBackend & backend, ServerConfig config
         throw std::invalid_argument("max_output_bytes must be greater than zero");
     }
 
+    if (config_.output_low_watermark == 0 || config_.output_low_watermark >= config_.max_output_bytes) {
+        throw std::invalid_argument("output_low_watermark must be positive and less than max_output_bytes");
+    }
+
     if (config_.result_poll_interval.count() <= 0) {
         throw std::invalid_argument("result_poll_interval must be positive");
     }
@@ -39,6 +43,9 @@ Server::Server(EventLoop & loop, InferenceBackend & backend, ServerConfig config
     loop_.set_connection_close_callback(
         [this](RegistrationId registration_id) { on_connection_close(registration_id); });
 
+    loop_.set_write_resume_callback(
+        [this](RegistrationId registration_id) { on_write_resume(registration_id); });
+
     // EventLoop 定时消费有界结果队列。
     // Worker 不直接操作 Connection 和网络 Buffer。
     result_timer_id_ = loop_.runEvery(config_.result_poll_interval, [this] { drain_results(); });
@@ -46,7 +53,28 @@ Server::Server(EventLoop & loop, InferenceBackend & backend, ServerConfig config
 
 Server::~Server() {
     // Server 应在 EventLoop::run() 返回后销毁。
+    // 先停止推理 Worker（会取消在途/等待任务并置为终态）。
     async_engine_.stop();
+
+    // 消费关闭前剩余的完成事件并清理对应请求。
+    while (auto event = async_engine_.try_pop_result()) {
+        if (!event->request) {
+            continue;
+        }
+
+        if (!event->request->is_terminal()) {
+            event->request->try_cancel();
+        }
+
+        request_manager_.erase_terminal(event->request->id());
+    }
+
+    // 兜底：完成事件丢失或队列关闭时，确保所有请求进入终态并释放资源。
+    request_manager_.shutdown();
+
+    request_timers_.clear();
+    pending_output_.clear();
+    paused_output_.clear();
 }
 
 void Server::on_message(Connection & connection, const std::string & raw_request) {
@@ -135,6 +163,10 @@ void Server::on_decode_error(Connection & connection, const std::exception_ptr &
 }
 
 void Server::on_connection_close(RegistrationId registration_id) {
+    // 连接关闭时丢弃该连接暂存的待发送数据。
+    pending_output_.erase(registration_id);
+    paused_output_.erase(registration_id);
+
     // 客户端断开时，取消该连接关联的全部非终态请求。
     const auto requests = request_manager_.find_by_connection(registration_id);
 
@@ -176,6 +208,13 @@ void Server::cancel_timeout(RequestId request_id) {
 
 void Server::drain_results() {
     while (true) {
+        // 存在输出暂停的连接时停止消费结果队列。
+        // 有界结果队列随后会阻塞 Worker，从而暂停 Token 生产；
+        // 等网络输出回落到低水位后由 on_write_resume() 恢复。
+        if (!paused_output_.empty()) {
+            break;
+        }
+
         auto event = async_engine_.try_pop_result();
 
         if (!event.has_value()) {
@@ -300,6 +339,80 @@ void Server::drain_results() {
     }
 }
 
+bool Server::enqueue_output(RegistrationId registration_id, const std::string & data) {
+    if (data.empty()) {
+        return true;
+    }
+
+    const auto result = loop_.sendByRegistrationId(
+        registration_id, data, config_.max_output_bytes, config_.output_low_watermark);
+
+    if (result == EventLoop::SendResult::Ok) {
+        return true;
+    }
+
+    if (result != EventLoop::SendResult::Backpressure) {
+        return false;
+    }
+
+    // 达到高水位：暂存到 Serving 侧，等待网络层低水位恢复回调。
+    auto & pending = pending_output_[registration_id];
+
+    if (pending.bytes + data.size() > config_.max_output_bytes) {
+        // 暂存数据也达到上限，极端慢客户端才关闭连接释放资源。
+        pending_output_.erase(registration_id);
+        paused_output_.erase(registration_id);
+        loop_.closeConnection(registration_id);
+        return false;
+    }
+
+    pending.chunks.push_back(data);
+    pending.bytes += data.size();
+    paused_output_.insert(registration_id);
+
+    return true;
+}
+
+void Server::on_write_resume(RegistrationId registration_id) {
+    const auto it = pending_output_.find(registration_id);
+
+    if (it == pending_output_.end()) {
+        paused_output_.erase(registration_id);
+        return;
+    }
+
+    auto & pending = it->second;
+
+    while (!pending.chunks.empty()) {
+        const std::string & chunk = pending.chunks.front();
+
+        const auto result = loop_.sendByRegistrationId(
+            registration_id, chunk, config_.max_output_bytes, config_.output_low_watermark);
+
+        if (result == EventLoop::SendResult::Ok) {
+            pending.bytes -= chunk.size();
+            pending.chunks.pop_front();
+            continue;
+        }
+
+        if (result == EventLoop::SendResult::Backpressure) {
+            // 再次达到高水位，保持暂停等待下一次恢复。
+            return;
+        }
+
+        // 连接已不存在或发送失败。
+        pending_output_.erase(it);
+        paused_output_.erase(registration_id);
+        return;
+    }
+
+    pending_output_.erase(it);
+    paused_output_.erase(registration_id);
+
+    // 恢复消费结果队列，继续发送后续 Token。
+    drain_results();
+}
+
 bool Server::send_response(RegistrationId registration_id, int status_code, const std::string & json) {
     HttpResponse response(status_code);
 
@@ -309,7 +422,7 @@ bool Server::send_response(RegistrationId registration_id, int status_code, cons
 
     const std::string wire_data = response.serialize();
 
-    return loop_.sendByRegistrationId(registration_id, wire_data, config_.max_output_bytes);
+    return enqueue_output(registration_id, wire_data);
 }
 
 bool Server::send_sse_headers(RegistrationId registration_id) {
@@ -328,7 +441,7 @@ bool Server::send_sse_headers(RegistrationId registration_id) {
     // serialize_head() 不会添加 Content-Length。
     const std::string wire_data = response.serialize_head();
 
-    return loop_.sendByRegistrationId(registration_id, wire_data, config_.max_output_bytes);
+    return enqueue_output(registration_id, wire_data);
 }
 
 std::string Server::encode_http_chunk(const std::string & data) {
@@ -370,14 +483,14 @@ bool Server::send_sse_event(RegistrationId      registration_id,
 
     const std::string wire_data = encode_http_chunk(event);
 
-    return loop_.sendByRegistrationId(registration_id, wire_data, config_.max_output_bytes);
+    return enqueue_output(registration_id, wire_data);
 }
 
 bool Server::send_sse_terminator(RegistrationId registration_id) {
     // HTTP/1.1 Chunked Encoding 的终止块。
     static const std::string terminator = "0\r\n\r\n";
 
-    return loop_.sendByRegistrationId(registration_id, terminator, config_.max_output_bytes);
+    return enqueue_output(registration_id, terminator);
 }
 
 std::string Server::make_error_json(const std::string & message) {
