@@ -19,7 +19,7 @@ struct ServerConfig {
     // 单条连接允许积压的最大网络输出字节数。
     std::size_t max_output_bytes = 2 * 1024 * 1024;
 
-    // EventLoop 消费推理结果的轮询间隔。
+    // EventLoop 消费推理事件的轮询间隔。
     std::chrono::milliseconds result_poll_interval{ 5 };
 };
 
@@ -39,7 +39,20 @@ class Server {
 
     void drain_results();
 
+    // 普通 JSON 响应。
     bool send_response(RegistrationId registration_id, int status_code, const std::string & json);
+
+    // SSE 响应头。
+    bool send_sse_headers(RegistrationId registration_id);
+
+    // 发送一个 SSE 事件。
+    bool send_sse_event(RegistrationId registration_id, const std::string & event_name, const std::string & json_data);
+
+    // 结束 HTTP Chunked 响应。
+    bool send_sse_terminator(RegistrationId registration_id);
+
+    // 将一段数据封装为 HTTP Chunk。
+    static std::string encode_http_chunk(const std::string & data);
 
     static std::string make_error_json(const std::string & message);
 

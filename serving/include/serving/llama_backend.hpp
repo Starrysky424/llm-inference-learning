@@ -26,18 +26,24 @@ class LlamaBackend final : public InferenceBackend {
 
     bool load(const std::string & model_path, const LlamaBackendConfig & config);
 
-    // 保留原有接口，供 serving_bench 使用。
+    // 原有基准测试接口。
     LlamaGenerationResult generate(const std::string & prompt, int32_t max_new_tokens);
 
-    // 异步 Serving 使用的接口。
+    // 原有非流式 Serving 接口。
     LlamaGenerationResult generate(const InferenceRequest & request, const CancelCheck & should_cancel) override;
+
+    // 新增：真正逐 Token 输出。
+    LlamaGenerationResult generate(const InferenceRequest & request,
+                                   const CancelCheck &      should_cancel,
+                                   const TokenCallback &    on_token) override;
 
     bool is_loaded() const noexcept;
 
   private:
-    LlamaGenerationResult generate_impl(const std::string & prompt,
-                                        int32_t             max_new_tokens,
-                                        const CancelCheck & should_cancel);
+    LlamaGenerationResult generate_impl(const std::string &   prompt,
+                                        int32_t               max_new_tokens,
+                                        const CancelCheck &   should_cancel,
+                                        const TokenCallback & on_token);
 
     std::string token_to_piece(llama_token token) const;
 

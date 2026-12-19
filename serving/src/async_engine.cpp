@@ -2,7 +2,6 @@
 #include "serving/async_engine.hpp"
 
 #include <exception>
-#include <stdexcept>
 #include <utility>
 
 namespace serving {
@@ -34,11 +33,35 @@ std::optional<InferenceCompletion> AsyncEngine::wait_pop_result() {
     return result_queue_.pop_wait();
 }
 
+bool AsyncEngine::publish_token(const std::shared_ptr<Request> & request, std::string token) {
+    if (token.empty()) {
+        return true;
+    }
+
+    if (stopping_.load(std::memory_order_acquire) || request->state() != RequestState::Running) {
+        return false;
+    }
+
+    InferenceCompletion event;
+
+    event.request = request;
+    event.type    = InferenceEventType::Token;
+    event.token   = std::move(token);
+
+    // 结果队列满时 Worker 阻塞。
+    // EventLoop 消费事件后释放空间。
+    return result_queue_.push_wait(std::move(event));
+}
+
 void AsyncEngine::publish_completion(const std::shared_ptr<Request> & request) {
-    // 结果队列满时阻塞 Worker。
-    // EventLoop 消费结果后才会释放队列空间。
-    // 队列关闭时返回 false，服务退出不会永久阻塞。
-    result_queue_.push_wait(InferenceCompletion{ request });
+    InferenceCompletion event;
+
+    event.request = request;
+    event.type    = InferenceEventType::Completed;
+
+    // 结果队列满时等待 EventLoop 消费。
+    // 服务退出关闭队列后，push_wait 返回 false。
+    result_queue_.push_wait(std::move(event));
 }
 
 void AsyncEngine::worker_loop() {
@@ -55,7 +78,7 @@ void AsyncEngine::worker_loop() {
             continue;
         }
 
-        // 服务关闭时不再启动尚未执行的任务。
+        // 服务关闭后，不再启动等待中的任务。
         if (stopping_.load(std::memory_order_acquire)) {
             request->try_cancel();
 
@@ -67,7 +90,7 @@ void AsyncEngine::worker_loop() {
         }
 
         // Waiting -> Running。
-        // 若连接关闭时请求已经被取消，这里会返回 false。
+        // 已经取消的请求无法启动。
         if (!request->try_start()) {
             if (request->is_terminal()) {
                 publish_completion(request);
@@ -86,22 +109,34 @@ void AsyncEngine::worker_loop() {
                 continue;
             }
 
-            const auto generation = backend_.generate(*input, [this, request] {
+            const auto should_cancel = [this, request] {
                 return stopping_.load(std::memory_order_acquire) || request->state() != RequestState::Running;
-            });
+            };
 
-            // 只有仍处于 Running 的请求才能进入 Finished。
+            InferenceBackend::TokenCallback on_token;
+
+            if (input->stream) {
+                on_token = [this, request](std::string_view token) {
+                    if (!publish_token(request, std::string(token))) {
+                        throw InferenceCancelled();
+                    }
+                };
+            }
+
+            // 同一 Worker 串行操作共享 Backend / llama_context。
+            const auto generation = backend_.generate(*input, should_cancel, on_token);
+
             InferenceResult result;
+
             result.text = generation.text;
 
             result.generated_tokens = static_cast<std::uint32_t>(generation.generated_tokens);
 
+            // 如果取消已经先发生，try_finish 会失败。
             request->try_finish(std::move(result));
 
         } catch (const InferenceCancelled &) {
-            // 如果取消来自服务关闭，则补充转换状态。
-            // 如果连接关闭或超时已经先完成状态转换，
-            // try_cancel() 会失败，不会覆盖原终态。
+            // 不覆盖已经发生的 Cancelled / Timeout。
             request->try_cancel();
 
         } catch (const std::exception & error) {
@@ -128,12 +163,10 @@ void AsyncEngine::stop() {
         return;
     }
 
-    // 先关闭任务队列：
-    // Worker 不再等待新任务，已有任务会被取出并取消。
+    // 关闭任务队列，唤醒 Worker。
     task_queue_.close();
 
-    // 关闭结果队列：
-    // 若 Worker 正阻塞在 push_wait()，立即唤醒它。
+    // 关闭结果队列，唤醒可能阻塞在 push_wait 的 Worker。
     result_queue_.close();
 
     if (worker_.joinable()) {
